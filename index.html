@@ -1,0 +1,1015 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mandelbulb Explorer</title>
+<script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+<style>
+  :root {
+    color-scheme: dark;
+    --panel: rgba(17, 18, 21, .88);
+    --line: rgba(255, 255, 255, .09);
+    --field: rgba(255, 255, 255, .06);
+    --text: #e9e7e2;
+    --dim: #a09d96;
+    --accent: #e2b04a;
+    --bad: #ff8d7a;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: var(--text);
+    font: 13px/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+  #view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+  #view.dragging { cursor: grabbing; }
+  #view.exporting { object-fit: contain; cursor: default; pointer-events: none; }
+
+  button, select, input, textarea { font: inherit; color: inherit; }
+  button, select, textarea, input[type=number] { background: var(--field); border: 1px solid var(--line); border-radius: 6px; }
+  button { padding: 7px 10px; cursor: pointer; }
+  button:hover:not(:disabled) { background: rgba(255, 255, 255, .12); }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary { background: var(--accent); border-color: transparent; color: #1b1507; font-weight: 600; }
+  button.primary:hover:not(:disabled) { background: #f0c263; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  select { padding: 6px 8px; width: 100%; }
+  option { background: #1b1c20; }
+
+  #panel { position: fixed; top: 12px; right: 12px; width: min(330px, calc(100vw - 24px)); max-height: calc(100% - 24px);
+    display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    backdrop-filter: blur(14px); overflow: hidden; }
+  #panel header { display: flex; align-items: center; gap: 6px; padding: 9px 9px 9px 14px; }
+  #panel h1 { flex: 1; margin: 0; font-size: 14px; font-weight: 600; }
+  #body { overflow-y: auto; border-top: 1px solid var(--line); scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.2) transparent; }
+  #panel.collapsed #body { display: none; }
+  .top { padding: 12px 14px; display: grid; gap: 10px; }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; min-width: 0; }
+
+  details { border-top: 1px solid var(--line); }
+  summary { padding: 10px 14px; cursor: pointer; font-weight: 600; user-select: none; }
+  details > div { padding: 0 14px 14px; display: grid; gap: 9px; }
+
+  .slider { display: grid; grid-template-columns: 1fr 66px; gap: 1px 8px; align-items: center; }
+  .slider label { color: var(--dim); }
+  .slider input[type=number] { grid-row: span 2; width: 100%; padding: 4px 6px; text-align: right; font-variant-numeric: tabular-nums;
+    appearance: textfield; -moz-appearance: textfield; }
+  .slider input::-webkit-inner-spin-button { display: none; }
+  input[type=range] { width: 100%; height: 16px; margin: 0; accent-color: var(--accent); }
+  .field { display: grid; grid-template-columns: 1fr 160px; gap: 8px; align-items: center; color: var(--dim); }
+  .field > :last-child { color: var(--text); }
+  .field input[type=number] { width: 100%; padding: 6px 8px; }
+  .field input[type=color] { width: 100%; height: 30px; padding: 2px; background: var(--field); border: 1px solid var(--line); border-radius: 6px; }
+  .check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+  .check input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+  textarea { width: 100%; height: 84px; resize: vertical; padding: 7px 8px; font: 11px/1.45 Consolas, ui-monospace, monospace; }
+  .note { margin: 0; color: var(--dim); font-size: 12px; }
+  .note.bad { color: var(--bad); }
+  .note:empty { display: none; }
+
+  #hud { position: fixed; left: 14px; bottom: 12px; color: #d5d2cb; font-size: 12px; font-variant-numeric: tabular-nums;
+    text-shadow: 0 1px 3px #000, 0 0 2px #000; pointer-events: none; }
+
+  #progress { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); width: min(440px, calc(100vw - 24px));
+    padding: 14px 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; backdrop-filter: blur(14px); display: grid; gap: 10px; }
+  #progress .line { display: flex; justify-content: space-between; gap: 12px; font-variant-numeric: tabular-nums; }
+  #progress progress { width: 100%; height: 8px; appearance: none; border: 0; border-radius: 4px; overflow: hidden; background: var(--field); }
+  #progress progress::-webkit-progress-bar { background: var(--field); }
+  #progress progress::-webkit-progress-value { background: var(--accent); }
+  #progress progress::-moz-progress-bar { background: var(--accent); }
+  [hidden] { display: none !important; }
+
+  #fatal { position: fixed; inset: 0; display: grid; place-items: center; padding: 24px; background: #111215; text-align: center; font-size: 15px; }
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="hud"></div>
+
+<aside id="panel" aria-label="Fractal controls">
+  <header>
+    <h1>Mandelbulb Explorer</h1>
+    <button id="collapse" aria-expanded="true" aria-controls="body" title="Show or hide the panel (H)">Hide</button>
+  </header>
+  <div id="body">
+    <div class="top">
+      <select id="preset" aria-label="Preset"></select>
+      <div class="row">
+        <button id="play" title="Space">Pause</button>
+        <button id="resetTime">Reset time</button>
+        <button id="resetCam">Reset view</button>
+      </div>
+    </div>
+    <details open><summary>Fractal math</summary><div id="g-fractal"></div></details>
+    <details><summary>Julia morphing</summary><div id="g-julia"></div></details>
+    <details open><summary>Color and atmosphere</summary><div id="g-color"></div></details>
+    <details><summary>Camera</summary><div id="g-camera"></div></details>
+    <details><summary>Save or share a look</summary><div>
+      <div class="row"><button id="copyJson">Copy JSON</button><button id="pasteJson">Paste JSON</button></div>
+      <textarea id="json" spellcheck="false" aria-label="Parameter JSON" placeholder="Paste parameter JSON here, then choose Apply"></textarea>
+      <button id="applyJson">Apply JSON from the box</button>
+      <p class="note" id="jsonNote" role="status"></p>
+    </div></details>
+    <details open><summary>Export PNG sequence</summary><div>
+      <label class="field">Resolution
+        <select id="exRes">
+          <option value="1280x720">720p (1280x720)</option>
+          <option value="1920x1080" selected>1080p (1920x1080)</option>
+          <option value="2560x1440">1440p (2560x1440)</option>
+          <option value="3840x2160">4K (3840x2160)</option>
+          <option value="1080x1080">Square Social (1080x1080)</option>
+        </select></label>
+      <label class="field">Duration (seconds)<input type="number" id="exDur" value="10" min="0.1" max="3600" step="0.5"></label>
+      <label class="field">Frame rate
+        <select id="exFps"><option>24</option><option selected>30</option><option>60</option></select></label>
+      <label class="field">Anti-aliasing
+        <select id="exAA"><option value="1">Off (fastest)</option><option value="2" selected>2x2 samples</option><option value="3">3x3 samples</option></select></label>
+      <label class="field">Save as
+        <select id="exMethod"><option value="zip">Download ZIP</option><option value="folder">Direct to folder</option></select></label>
+      <p class="note" id="exInfo"></p>
+      <button class="primary" id="exStart">Start export</button>
+      <p class="note" id="exNote" role="status"></p>
+    </div></details>
+  </div>
+</aside>
+
+<section id="progress" hidden aria-label="Export progress">
+  <div class="line"><strong id="pgFrame"></strong><span id="pgEta"></span></div>
+  <progress id="pgBar" max="1" value="0"></progress>
+  <button id="cancel">Cancel export</button>
+</section>
+<div id="fatal" hidden></div>
+
+<script type="module">
+const $ = id => document.getElementById(id);
+const fatal = msg => { $('fatal').textContent = msg; $('fatal').hidden = false; $('panel').hidden = true; };
+
+let THREE;
+try {
+  THREE = await import('https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.min.js');
+} catch (e) {
+  fatal('Three.js could not be loaded. This page needs an internet connection to fetch it from cdn.jsdelivr.net.');
+  throw e;
+}
+
+/* ------------------------------------------------------------------ *
+ * 1. Shader
+ * ------------------------------------------------------------------ */
+const PREVIEW = { steps: 120, eps: 0.001 };
+const EXPORT  = { steps: 250, eps: 0.0002 };
+
+const fragmentShader = /* glsl */`
+precision highp float;
+precision highp int;
+out vec4 outColor;
+
+uniform vec2  uResolution;
+uniform float uTime;
+uniform vec3  uCameraPos, uCameraTarget;
+uniform float uFov;
+uniform int   uMaxSteps, uIterations, uAA;
+uniform float uHitThreshold, uStepMul;
+uniform float uPower, uPowerAmp, uPowerSpeed;
+uniform float uJuliaMix;
+uniform vec3  uJuliaOffset;
+uniform float uHueShift, uColorFreq, uColorSpread, uTrapContrast;
+uniform float uAOStrength, uGlow, uFogDensity;
+uniform vec3  uFogColor;
+
+const float PI = 3.14159265359;
+const float BOUND = 3.0;      // marching volume, larger than the set so the glow can fade out
+const float AO_EPS = 0.001;   // fixed, so occlusion looks the same in preview and export
+const vec3  KEY_DIR = normalize(vec3(0.55, 0.75, 0.45));
+
+float gPower;                 // animated power for this frame
+vec4  gTrap;                  // orbit trap from the latest DE call: |z| and the three axis planes
+
+// z -> z^n + c in spherical coordinates (y is the polar axis).
+// uJuliaMix blends c from the sample point (Mandelbulb) to a constant (Julia set).
+float DE(vec3 p) {
+  vec3 z = p;
+  vec3 c = mix(p, uJuliaOffset, uJuliaMix);
+  float dr = 1.0, r = 0.0;
+  gTrap = vec4(1e10);
+  for (int i = 0; i < uIterations; i++) {
+    r = max(length(z), 1e-7);
+    if (r > 4.0) break;
+    gTrap = min(gTrap, vec4(r, abs(z)));
+    float theta = acos(clamp(z.y / r, -1.0, 1.0)) * gPower;
+    float phi = atan(z.x, z.z) * gPower;
+    float rp = pow(r, gPower - 1.0);
+    dr = rp * gPower * dr + (1.0 - uJuliaMix);
+    z = rp * r * vec3(sin(theta) * sin(phi), cos(theta), sin(theta) * cos(phi)) + c;
+  }
+  return 0.5 * log(r) * r / max(dr, 1e-7);
+}
+
+// Tetrahedron finite differences. The loop stops the compiler inlining DE four times.
+vec3 calcNormal(vec3 p, float e) {
+  vec3 n = vec3(0.0);
+  for (int i = min(uMaxSteps, 0); i < 4; i++) {
+    vec3 k = 0.5773 * (2.0 * vec3(float(((i + 3) >> 1) & 1), float((i >> 1) & 1), float(i & 1)) - 1.0);
+    n += k * DE(p + k * e);
+  }
+  return normalize(n + 1e-12);
+}
+
+float softShadow(vec3 ro, vec3 rd) {
+  float res = 1.0, t = 0.004;
+  for (int i = 0; i < 48; i++) {
+    vec3 p = ro + rd * t;
+    float h = DE(p);
+    res = min(res, 14.0 * h / t);
+    if (res < 0.004 || dot(p, p) > 4.4) break;
+    t += clamp(h, 0.003, 0.2);
+  }
+  res = clamp(res, 0.0, 1.0);
+  return res * res * (3.0 - 2.0 * res);
+}
+
+// Cosine hue wheel. Hue 0.065 is gold, the unshifted base color.
+vec3 hue(float h) {
+  return 0.5 + 0.5 * cos(2.0 * PI * (h - vec3(0.0, 0.333, 0.667)));
+}
+
+// Cosine palette: the phase swings the hue around its base and modulates the brightness.
+vec3 palette(float t) {
+  float w = cos(2.0 * PI * t);
+  vec3 c = hue(0.065 + uHueShift + 0.5 * uColorSpread * w);
+  c = mix(c, vec3(dot(c, vec3(0.333))), 0.12);
+  return c * (0.52 + 0.48 * sin(2.0 * PI * t * 1.5 + 0.9));
+}
+vec3 tonemap(vec3 x) {
+  return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+
+vec3 toSRGB(vec3 c) {
+  return mix(12.92 * c, 1.055 * pow(max(c, 0.0), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+}
+
+vec3 render(vec2 frag) {
+  vec3 ro = uCameraPos;
+  vec3 f = normalize(uCameraTarget - ro);
+  vec3 r = normalize(cross(f, vec3(0.0, 1.0, 0.0)));
+  vec3 u = cross(r, f);
+  float h = tan(radians(uFov) * 0.5);
+  vec2 uv = (2.0 * frag - uResolution) / uResolution.y * h;
+  vec3 rd = normalize(f + uv.x * r + uv.y * u);
+  float pixel = 2.0 * h / uResolution.y;
+
+  vec3 glowColor = hue(0.035 + uHueShift);
+  float b = dot(ro, rd), q = dot(ro, ro) - b * b;
+  float disc = BOUND * BOUND - q;
+  if (disc < 0.0 || -b + sqrt(disc) < 0.0) return uFogColor;
+  float tEnd = -b + sqrt(disc);
+  float t = max(-b - sqrt(disc), 0.0);
+
+  float d = 1.0, prev = 1.0, minD = 1e9, aoSteps = -1.0;
+  bool hit = false;
+  for (int i = 0; i < uMaxSteps; i++) {
+    vec3 p = ro + rd * t;
+    d = DE(p);
+    float scale = clamp(t, 0.02, 1.0);
+    minD = min(minD, d);
+    if (aoSteps < 0.0 && d < AO_EPS * scale) {
+      // Fractional step count, so occlusion has no contour bands.
+      float e = AO_EPS * scale;
+      aoSteps = float(i) - 1.0 + clamp(log(max(prev, e) / e) / max(log(max(prev, e) / max(d, 1e-7)), 1e-4), 0.0, 1.0);
+    }
+    if (d < uHitThreshold * scale) { hit = true; break; }
+    prev = d;
+    // Julia sets are often hollow, and the estimate runs far too long near their center.
+    t += (dot(p, p) < 1.7 ? min(d, 0.12) : d) * uStepMul;
+    if (t > tEnd) break;
+  }
+  // Rays that ran out of steps while skimming the surface count as hits.
+  if (!hit && t < tEnd && d < 6.0 * AO_EPS * clamp(t, 0.02, 1.0)) hit = true;
+  if (aoSteps < 0.0) aoSteps = float(uMaxSteps);
+
+  if (!hit) {
+    float g = uGlow * (0.55 * exp(-minD * 16.0) + 0.3 * exp(-minD * 4.5)) * smoothstep(1.6, 0.3, minD);
+    return 1.0 - (1.0 - uFogColor) * exp(-g * glowColor);
+  }
+
+  vec4 trap = gTrap;
+  vec3 pos = ro + rd * t;
+  vec3 n = calcNormal(pos, max(pixel * t * 0.6, 2e-5));
+  if (dot(n, rd) > 0.0) n = normalize(n - 1.02 * dot(n, rd) * rd);
+  float ndv = clamp(-dot(n, rd), 0.0, 1.0);
+  float fres = pow(1.0 - ndv, 3.0);
+
+  // Iridescent color: orbit trap drives the phase, viewing angle bends it.
+  float tv = pow(clamp(trap.x, 0.0, 1.5), uTrapContrast) + 0.3 * pow(clamp(trap.z + 0.5 * trap.y, 0.0, 1.5), uTrapContrast);
+  vec3 albedo = palette(uColorFreq * tv + 0.22 * fres);
+
+  float occ = aoSteps * uStepMul / 42.0;
+  float ao = exp(-uAOStrength * occ * occ * 1.6);
+  float ndl = max(dot(n, KEY_DIR), 0.0);
+  float sh = ndl > 0.0 ? softShadow(pos + n * max(AO_EPS * clamp(t, 0.02, 1.0), pixel * t), KEY_DIR) : 0.0;
+  float spec = pow(max(dot(reflect(-KEY_DIR, n), -rd), 0.0), 36.0) * sh;
+  float fill = 0.35 + 0.65 * ndv;
+  float sky = 0.5 + 0.5 * n.y;
+
+  vec3 lit = albedo * (vec3(1.0, 0.95, 0.88) * 2.4 * ndl * sh
+           + ao * (0.26 * fill + 0.16 * sky * vec3(0.8, 0.9, 1.0)));
+  lit += spec * 0.75 * mix(vec3(1.0), albedo, 0.35) * mix(ao, 1.0, 0.4);
+  lit += fres * ao * 0.35 * palette(uColorFreq * tv + 0.5);
+  lit += uGlow * glowColor * 0.30 * smoothstep(0.5, 2.0, occ);
+  vec3 col = tonemap(lit * 0.85);
+
+  // Exponential fog, measured from where the ray reaches the fractal's neighborhood.
+  float near = max(-b - sqrt(max(1.69 - q, 0.0)), 0.0);
+  float fog = 1.0 - exp(-uFogDensity * max(t - near, 0.0));
+  return mix(col, uFogColor, fog);
+}
+
+void main() {
+  gPower = max(uPower + uPowerAmp * sin(uTime * uPowerSpeed), 2.0);
+  vec3 col = vec3(0.0);
+  for (int y = 0; y < uAA; y++)
+    for (int x = 0; x < uAA; x++)
+      col += render(gl_FragCoord.xy + (vec2(float(x), float(y)) + 0.5) / float(uAA) - 0.5);
+  outColor = vec4(toSRGB(col / float(uAA * uAA)), 1.0);
+}`;
+
+const canvas = $('view');
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ canvas, preserveDrawingBuffer: true, antialias: false, powerPreference: 'high-performance' });
+} catch (e) {
+  fatal('This browser could not start WebGL 2, which the fractal needs. Check that hardware acceleration is turned on.');
+  throw e;
+}
+renderer.autoClear = false;
+const gl = renderer.getContext();
+renderer.debug.onShaderError = (g, prog, vs, fs) => {
+  console.error(g.getShaderInfoLog(fs) || g.getProgramInfoLog(prog));
+  if (!g.isContextLost()) fatal('The fractal shader did not compile on this graphics driver. The browser console has the details.');
+};
+
+const U = {
+  uResolution: new THREE.Vector2(1, 1), uTime: 0,
+  uCameraPos: new THREE.Vector3(), uCameraTarget: new THREE.Vector3(), uFov: 45,
+  uMaxSteps: PREVIEW.steps, uHitThreshold: PREVIEW.eps, uIterations: 10, uAA: 1, uStepMul: 0.8,
+  uPower: 8, uPowerAmp: 0, uPowerSpeed: 0.5,
+  uJuliaMix: 0, uJuliaOffset: new THREE.Vector3(),
+  uHueShift: 0, uColorFreq: 1, uColorSpread: 0.3, uTrapContrast: 1,
+  uAOStrength: 1, uGlow: 0.4, uFogDensity: 0.2, uFogColor: new THREE.Color(),
+};
+for (const k in U) U[k] = { value: U[k] };
+
+const scene = new THREE.Scene();
+const quadCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
+  glslVersion: THREE.GLSL3, uniforms: U, fragmentShader, depthTest: false, depthWrite: false,
+  vertexShader: 'void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }',
+}));
+quad.frustumCulled = false;
+scene.add(quad);
+
+/* ------------------------------------------------------------------ *
+ * 2. Parameters and presets
+ * ------------------------------------------------------------------ */
+const SLIDERS = [
+  // key, label, min, max, step, group
+  ['power', 'Base power', 2, 16, 0.01, 'fractal'],
+  ['powerAmp', 'Power oscillation amplitude', 0, 4, 0.01, 'fractal'],
+  ['powerSpeed', 'Oscillation speed', 0, 3, 0.01, 'fractal'],
+  ['iterations', 'Fractal iterations', 4, 16, 1, 'fractal'],
+  ['stepMul', 'Raymarch step multiplier', 0.3, 1, 0.01, 'fractal'],
+  ['juliaX', 'Offset X', -1, 1, 0.001, 'julia'],
+  ['juliaY', 'Offset Y', -1, 1, 0.001, 'julia'],
+  ['juliaZ', 'Offset Z', -1, 1, 0.001, 'julia'],
+  ['hueShift', 'Palette hue shift', 0, 1, 0.001, 'color'],
+  ['colorFreq', 'Color frequency', 0, 5, 0.01, 'color'],
+  ['colorSpread', 'Color variety', 0, 1, 0.01, 'color'],
+  ['trapContrast', 'Orbit trap contrast', 0.2, 5, 0.01, 'color'],
+  ['ao', 'Ambient occlusion strength', 0, 3, 0.01, 'color'],
+  ['glow', 'Glow intensity', 0, 2, 0.01, 'color'],
+  ['fogDensity', 'Fog density', 0, 2, 0.01, 'color'],
+  ['orbitSpeed', 'Orbit speed (degrees per second)', -60, 60, 0.5, 'camera'],
+  ['fov', 'Field of view', 15, 100, 1, 'camera'],
+];
+const RANGE = Object.fromEntries(SLIDERS.map(([k, , min, max, step]) => [k, { min, max, step }]));
+
+const PRESETS = {
+  'Classic Power-8 Gold': {
+    power: 8, powerAmp: 0, powerSpeed: 0.5, iterations: 10, stepMul: 0.8,
+    julia: false, juliaX: 0.35, juliaY: -0.45, juliaZ: 0.2,
+    hueShift: 0, colorFreq: 0.9, colorSpread: 0.06, trapContrast: 2, ao: 1.2, glow: 0.25, fogDensity: 0.15, bgColor: '#0b0a0d',
+    autoOrbit: true, orbitSpeed: 8, fov: 45, cam: { theta: -0.35, phi: 1.0, radius: 3.3 },
+  },
+  'Bioluminescent Deep Sea': {
+    power: 6, powerAmp: 1.2, powerSpeed: 0.35, iterations: 9, stepMul: 0.75,
+    julia: false, juliaX: 0.35, juliaY: -0.45, juliaZ: 0.2,
+    hueShift: 0.42, colorFreq: 1.5, colorSpread: 0.35, trapContrast: 2.2, ao: 1.7, glow: 0.45, fogDensity: 0.45, bgColor: '#02121c',
+    autoOrbit: true, orbitSpeed: 5, fov: 48, cam: { theta: 2.2, phi: 1.25, radius: 3.2 },
+  },
+  'Alien Julia Cathedral': {
+    power: 8, powerAmp: 0.25, powerSpeed: 0.3, iterations: 9, stepMul: 0.6,
+    julia: true, juliaX: -0.65, juliaY: 0.15, juliaZ: -0.65,
+    hueShift: 0.24, colorFreq: 1.2, colorSpread: 0.4, trapContrast: 1.3, ao: 1.2, glow: 0.3, fogDensity: 0.35, bgColor: '#0d1210',
+    autoOrbit: true, orbitSpeed: 6, fov: 50, cam: { theta: 0.4, phi: 1.25, radius: 2.7 },
+  },
+  'Cyberpunk Neon': {
+    power: 5, powerAmp: 0.8, powerSpeed: 0.8, iterations: 10, stepMul: 0.75,
+    julia: false, juliaX: 0.35, juliaY: -0.45, juliaZ: 0.2,
+    hueShift: 0.76, colorFreq: 2.2, colorSpread: 0.95, trapContrast: 1.4, ao: 1.4, glow: 0.5, fogDensity: 0.3, bgColor: '#0c0420',
+    autoOrbit: true, orbitSpeed: 14, fov: 52, cam: { theta: -0.7, phi: 1.0, radius: 3.1 },
+  },
+  'Glacial Coral': {
+    power: 3, powerAmp: 0.5, powerSpeed: 0.4, iterations: 11, stepMul: 0.7,
+    julia: false, juliaX: 0.35, juliaY: -0.45, juliaZ: 0.2,
+    hueShift: 0.45, colorFreq: 0.8, colorSpread: 0.2, trapContrast: 0.9, ao: 0.9, glow: 0.05, fogDensity: 0.3, bgColor: '#9fb4c4',
+    autoOrbit: true, orbitSpeed: 7, fov: 45, cam: { theta: 1.0, phi: 1.1, radius: 3.9 },
+  },
+};
+const DEFAULT = 'Classic Power-8 Gold';
+
+const { cam: cam0, ...params0 } = PRESETS[DEFAULT];
+const S = { ...params0 };                       // current parameter values (what the shader sees)
+let juliaMix = 0;                               // eased 0..1 version of S.julia
+const cam = { theta: 0, phi: 1, radius: 3, x: 0, y: 0, z: 0, ...cam0 };   // what is drawn
+const goal = { ...cam };                        // where the smooth camera is heading
+const CAM_LIMITS = { phi: [0.03, Math.PI - 0.03], radius: [0.02, 10], x: [-3, 3], y: [-3, 3], z: [-3, 3] };
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+let time = 0, playing = true, dirty = true, exporting = false, tween = null;
+
+const hexToRgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+const rgbToHex = c => '#' + c.map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
+
+/** Smoothly move every parameter (and optionally the camera) to new values. */
+function transitionTo(params, camera, ms = 1400) {
+  if (params.autoOrbit !== undefined) S.autoOrbit = params.autoOrbit;
+  if (params.julia !== undefined) S.julia = params.julia;
+  tween = { from: { ...S }, to: { ...params }, mixFrom: juliaMix, start: performance.now(), ms };
+  if (camera) {
+    Object.assign(goal, camera);
+    // Take the short way around.
+    goal.theta = cam.theta + Math.atan2(Math.sin(goal.theta - cam.theta), Math.cos(goal.theta - cam.theta));
+  }
+  syncUI();
+}
+
+function stepTween(now) {
+  if (!tween) return;
+  const k = clamp((now - tween.start) / tween.ms, 0, 1), e = k * k * (3 - 2 * k);
+  for (const key in tween.to) {
+    const a = tween.from[key], b = tween.to[key];
+    if (key === 'bgColor') { const A = hexToRgb(a), B = hexToRgb(b); S.bgColor = rgbToHex(A.map((v, i) => v + (B[i] - v) * e)); }
+    else if (key === 'iterations') S[key] = Math.round(a + (b - a) * e);
+    else if (typeof b === 'number') S[key] = k === 1 ? b : a + (b - a) * e;
+  }
+  juliaMix = k === 1 ? +S.julia : tween.mixFrom + (+S.julia - tween.mixFrom) * e;
+  if (k === 1) tween = null;
+  dirty = true;
+  syncUI();
+}
+
+/** Copy the current state into the shader uniforms. */
+function applyUniforms(t, theta) {
+  U.uTime.value = t;
+  U.uPower.value = S.power; U.uPowerAmp.value = S.powerAmp; U.uPowerSpeed.value = S.powerSpeed;
+  U.uIterations.value = S.iterations; U.uStepMul.value = S.stepMul;
+  U.uJuliaMix.value = juliaMix; U.uJuliaOffset.value.set(S.juliaX, S.juliaY, S.juliaZ);
+  U.uHueShift.value = S.hueShift; U.uColorFreq.value = S.colorFreq; U.uColorSpread.value = S.colorSpread;
+  U.uTrapContrast.value = S.trapContrast; U.uAOStrength.value = S.ao; U.uGlow.value = S.glow;
+  U.uFogDensity.value = S.fogDensity; U.uFogColor.value.set(S.bgColor); U.uFov.value = S.fov;
+  U.uCameraTarget.value.set(cam.x, cam.y, cam.z);
+  U.uCameraPos.value.setFromSphericalCoords(cam.radius, cam.phi, theta).add(U.uCameraTarget.value);
+}
+
+/** Same distance estimate as the shader, used to slow the camera near the surface. */
+function distanceAt(px, py, pz) {
+  const P = Math.max(S.power + S.powerAmp * Math.sin(time * S.powerSpeed), 2), m = juliaMix;
+  const cx = px + (S.juliaX - px) * m, cy = py + (S.juliaY - py) * m, cz = pz + (S.juliaZ - pz) * m;
+  let x = px, y = py, z = pz, dr = 1, r = 0;
+  for (let i = 0; i < S.iterations; i++) {
+    r = Math.max(Math.hypot(x, y, z), 1e-7);
+    if (r > 4) break;
+    const th = Math.acos(clamp(y / r, -1, 1)) * P, ph = Math.atan2(x, z) * P, rp = r ** (P - 1);
+    dr = rp * P * dr + 1 - m;
+    x = rp * r * Math.sin(th) * Math.sin(ph) + cx; y = rp * r * Math.cos(th) + cy; z = rp * r * Math.sin(th) * Math.cos(ph) + cz;
+  }
+  return Math.max(0.5 * Math.log(r) * r / Math.max(dr, 1e-7), 0);
+}
+const v3 = new THREE.Vector3();
+function clearance(c) {
+  v3.setFromSphericalCoords(c.radius, c.phi, c.theta);
+  return distanceAt(v3.x + c.x, v3.y + c.y, v3.z + c.z);
+}
+
+/* ------------------------------------------------------------------ *
+ * 3. Panel
+ * ------------------------------------------------------------------ */
+const controls = {};
+const decimals = step => (String(step).split('.')[1] || '').length;
+
+function setParam(key, value) {
+  S[key] = value;
+  if (tween) delete tween.to[key];
+  $('preset').value = '';
+  dirty = true;
+  updateExportInfo();
+}
+
+function addCheck(group, key, label, onChange) {
+  const el = document.createElement('label');
+  el.className = 'check';
+  el.innerHTML = `<input type="checkbox" id="p-${key}"><span>${label}</span>`;
+  $('g-' + group).append(el);
+  const box = el.firstChild;
+  box.onchange = () => { setParam(key, box.checked); onChange?.(); };
+  controls[key] = () => { box.checked = S[key]; };
+}
+
+addCheck('julia', 'julia', 'Julia mode', () => transitionTo({ ...(tween?.to), julia: S.julia }, null, 900));
+addCheck('camera', 'autoOrbit', 'Auto-orbit camera');
+
+for (const [key, label, min, max, step, group] of SLIDERS) {
+  const el = document.createElement('div');
+  el.className = 'slider';
+  el.innerHTML = `<label for="p-${key}">${label}</label>
+    <input type="number" min="${min}" max="${max}" step="${step}" aria-label="${label} value">
+    <input type="range" id="p-${key}" min="${min}" max="${max}" step="${step}">`;
+  $('g-' + group).append(el);
+  const [num, range] = el.querySelectorAll('input');
+  const show = () => { range.value = S[key]; if (document.activeElement !== num) num.value = (+S[key]).toFixed(decimals(step)); };
+  range.oninput = () => { setParam(key, +range.value); show(); };
+  num.onchange = () => {
+    if (num.value !== '' && isFinite(num.value)) {
+      const v = clamp(+num.value, min, max);
+      setParam(key, step === 1 ? Math.round(v) : v);
+    }
+    num.value = (+S[key]).toFixed(decimals(step)); range.value = S[key];
+  };
+  controls[key] = show;
+}
+
+{
+  const el = document.createElement('label');
+  el.className = 'field';
+  el.innerHTML = 'Background and fog color<input type="color" id="p-bgColor">';
+  $('g-color').append(el);
+  const input = el.querySelector('input');
+  input.oninput = () => setParam('bgColor', input.value);
+  controls.bgColor = () => { input.value = S.bgColor; };
+}
+
+function syncUI() { for (const k in controls) controls[k](); updateExportInfo(); }
+
+$('preset').innerHTML = '<option value="" disabled hidden>Custom look</option>' + Object.keys(PRESETS).map(n => `<option>${n}</option>`).join('');
+$('preset').onchange = e => {
+  const { cam: c, ...p } = PRESETS[e.target.value];
+  transitionTo(p, { x: 0, y: 0, z: 0, ...c });
+};
+
+function setPlaying(on) { playing = on; $('play').textContent = on ? 'Pause' : 'Play'; }
+function setCollapsed(on) {
+  $('panel').classList.toggle('collapsed', on);
+  $('collapse').textContent = on ? 'Show' : 'Hide';
+  $('collapse').setAttribute('aria-expanded', !on);
+}
+$('play').onclick = () => setPlaying(!playing);
+$('resetTime').onclick = () => { time = 0; dirty = true; };
+$('resetCam').onclick = () => {
+  const c = PRESETS[$('preset').value || DEFAULT].cam;
+  transitionTo({ ...(tween?.to) }, { x: 0, y: 0, z: 0, ...c });
+};
+$('collapse').onclick = () => setCollapsed(!$('panel').classList.contains('collapsed'));
+addEventListener('keydown', e => {
+  if (exporting || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.('input, select, textarea, button, summary')) return;
+  if (e.code === 'Space') { e.preventDefault(); setPlaying(!playing); }
+  if (e.key.toLowerCase() === 'h') setCollapsed(!$('panel').classList.contains('collapsed'));
+});
+
+/* --- JSON config --- */
+const jsonNote = (msg, bad) => { $('jsonNote').textContent = msg; $('jsonNote').classList.toggle('bad', !!bad); };
+
+function configJSON() {
+  const src = tween ? { ...S, ...tween.to } : S, params = {};
+  for (const k in params0) params[k] = typeof src[k] === 'number' ? +src[k].toFixed(4) : src[k];
+  const camera = Object.fromEntries(Object.keys(goal).map(k => [k, +goal[k].toFixed(5)]));
+  return JSON.stringify({ app: 'mandelbulb-explorer', version: 1, params, camera, time: +time.toFixed(4) }, null, 2);
+}
+
+function importJSON(text) {
+  let data;
+  try { data = JSON.parse(text); } catch { return jsonNote('That is not valid JSON. Copy the whole block, including both outer braces.', true); }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return jsonNote('That JSON has no fractal parameters in it.', true);
+  const src = data.params && typeof data.params === 'object' ? data.params : data, params = {}, skipped = [];
+  for (const k in src) {
+    const v = src[k];
+    if (Object.hasOwn(RANGE, k) && typeof v === 'number' && isFinite(v)) {
+      params[k] = clamp(v, RANGE[k].min, RANGE[k].max);
+      if (k === 'iterations') params[k] = Math.round(params[k]);
+    } else if ((k === 'julia' || k === 'autoOrbit') && typeof v === 'boolean') params[k] = v;
+    else if (k === 'bgColor' && /^#[0-9a-f]{6}$/i.test(v)) params[k] = v.toLowerCase();
+    else if (src !== data || Object.hasOwn(params0, k)) skipped.push(k);
+  }
+  if (!Object.keys(params).length) return jsonNote('That JSON has no fractal parameters in it.', true);
+  let camera = null;
+  if (data.camera && typeof data.camera === 'object') {
+    camera = {};
+    for (const k in goal) {
+      const v = data.camera[k], lim = CAM_LIMITS[k];
+      if (typeof v === 'number' && isFinite(v)) camera[k] = lim ? clamp(v, ...lim) : v;
+    }
+  }
+  if (typeof data.time === 'number' && isFinite(data.time)) time = Math.max(0, data.time);
+  $('preset').value = '';
+  transitionTo(params, camera);
+  jsonNote(`Applied ${Object.keys(params).length} parameters.` + (skipped.length ? ` Skipped: ${skipped.join(', ')}.` : ''));
+}
+
+$('copyJson').onclick = async () => {
+  $('json').value = configJSON();
+  try { await navigator.clipboard.writeText($('json').value); jsonNote('Copied to the clipboard.'); }
+  catch { $('json').select(); jsonNote('The browser blocked clipboard access. The JSON is selected in the box, so press Ctrl+C.'); }
+};
+$('pasteJson').onclick = async () => {
+  let text;
+  try { text = await navigator.clipboard.readText(); }
+  catch { $('json').focus(); return jsonNote('The browser blocked clipboard access. Paste into the box with Ctrl+V, then choose Apply.', true); }
+  $('json').value = text;
+  importJSON(text);
+};
+$('applyJson').onclick = () => importJSON($('json').value);
+
+/* ------------------------------------------------------------------ *
+ * 4. Mouse and touch navigation
+ * ------------------------------------------------------------------ */
+const pointers = new Map();
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+canvas.addEventListener('pointerdown', e => {
+  if (exporting) return;
+  document.activeElement?.blur?.();
+  try { canvas.setPointerCapture(e.pointerId); } catch {}
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.button === 1 || e.shiftKey });
+  canvas.classList.add('dragging');
+});
+const release = e => { pointers.delete(e.pointerId); if (!pointers.size) canvas.classList.remove('dragging'); };
+canvas.addEventListener('pointerup', release);
+canvas.addEventListener('pointercancel', release);
+canvas.addEventListener('pointermove', e => {
+  const p = pointers.get(e.pointerId);
+  if (!p || exporting) return;
+  const dx = e.clientX - p.x, dy = e.clientY - p.y;
+  if (pointers.size === 2) {                        // pinch to zoom, two fingers to pan
+    const other = [...pointers].find(([id]) => id !== e.pointerId)[1];
+    const before = Math.hypot(p.x - other.x, p.y - other.y), after = Math.hypot(e.clientX - other.x, e.clientY - other.y);
+    zoom(Math.log(Math.max(before, 1) / Math.max(after, 1)));
+    pan(dx / 2, dy / 2);
+  } else if (p.pan) pan(dx, dy);
+  else {
+    const k = 0.0055 * clamp(clearance(goal) * 2.5, 0.04, 1);
+    goal.theta -= dx * k;
+    goal.phi = clamp(goal.phi - dy * k, ...CAM_LIMITS.phi);
+  }
+  p.x = e.clientX; p.y = e.clientY;
+});
+canvas.addEventListener('wheel', e => {
+  e.preventDefault();
+  if (exporting) return;
+  const px = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? innerHeight : 1);
+  zoom(clamp(px, -240, 240) * 0.0014);
+}, { passive: false });
+
+function zoom(amount) {
+  // Step size follows the distance to the surface, so close-ups never jump through it.
+  const near = clearance(goal);
+  const step = Math.min(goal.radius, near * 1.6 + 0.0005) * amount;
+  goal.radius = clamp(goal.radius + step, ...CAM_LIMITS.radius);
+}
+function pan(dx, dy) {
+  const depth = Math.min(goal.radius, clearance(goal) * 2 + 0.002);
+  const k = 2 * Math.tan(S.fov * Math.PI / 360) * depth / canvas.clientHeight;
+  const st = Math.sin(goal.theta), ct = Math.cos(goal.theta), sp = Math.sin(goal.phi), cp = Math.cos(goal.phi);
+  goal.x = clamp(goal.x - ct * dx * k - st * cp * dy * k, ...CAM_LIMITS.x);
+  goal.y = clamp(goal.y + sp * dy * k, ...CAM_LIMITS.y);
+  goal.z = clamp(goal.z + st * dx * k - ct * cp * dy * k, ...CAM_LIMITS.z);
+}
+
+/* ------------------------------------------------------------------ *
+ * 5. Live preview
+ * ------------------------------------------------------------------ */
+// Preview resolution drops on slower GPUs to hold the frame rate. Exports are never affected.
+const quality = { scale: 1, frames: 0, since: 0, changed: 0, fps: 0, lowFps: 0, locked: false };
+const timer = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+let query = null;                                   // GPU timer query in flight
+
+function resizePreview() {
+  if (exporting) return;
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5) * quality.scale);
+  renderer.setSize(innerWidth, innerHeight, false);
+  renderer.getDrawingBufferSize(U.uResolution.value);
+  dirty = true;
+}
+addEventListener('resize', resizePreview);
+
+function setScale(scale, now) {
+  scale = clamp(scale, 0.35, 1);
+  if (Math.abs(scale - quality.scale) < 0.04 && scale !== 1 || scale === quality.scale) return;
+  quality.scale = scale; quality.changed = now;
+  resizePreview();
+}
+
+function drawPreview() {
+  if (!timer || query) return renderer.render(scene, quadCamera);
+  query = gl.createQuery();
+  gl.beginQuery(timer.TIME_ELAPSED_EXT, query);
+  renderer.render(scene, quadCamera);
+  gl.endQuery(timer.TIME_ELAPSED_EXT);
+}
+
+function tuneQuality(now) {
+  // Preferred: measured GPU time, which a capped display rate cannot distort. Aim for about 11 ms.
+  if (timer && query && gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) {
+    const ms = gl.getQueryParameter(query, gl.QUERY_RESULT) / 1e6, valid = !gl.getParameter(timer.GPU_DISJOINT_EXT);
+    gl.deleteQuery(query); query = null;
+    if (valid && ms > 0.01) {
+      quality.ms = quality.ms ? quality.ms * 0.8 + ms * 0.2 : ms;
+      const wait = now - quality.changed;
+      if (quality.ms > 15 && wait > 400 || quality.ms < 8 && quality.scale < 1 && wait > 1500) {
+        const before = quality.scale;
+        setScale(quality.scale * clamp(Math.sqrt(11 / quality.ms), 0.6, 1.25), now);
+        quality.ms *= (quality.scale / before) ** 2;
+      }
+    }
+  }
+  quality.frames++;
+  const span = now - quality.since;
+  if (span < 700) return;
+  const fps = quality.fps = quality.frames * 1000 / span;
+  quality.frames = 0; quality.since = now;
+  if (timer || quality.locked || now < 2500) return;
+  // Fallback: frame rate. If shrinking does not help, the rate is capped elsewhere, so undo it and stop.
+  if (quality.lowFps && fps < quality.lowFps * 1.1) { quality.locked = true; setScale(1, now); return; }
+  quality.lowFps = 0;
+  if (fps < 45 && quality.scale > 0.35) { quality.lowFps = fps; setScale(quality.scale * 0.75, now); }
+}
+let last = performance.now(), hudAt = 0, wasDrawing = false;
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (exporting) { last = now; return; }
+  const dt = clamp((now - last) / 1000, 0, 0.1);
+  last = now;
+  stepTween(now);
+
+  if (playing) {
+    time += dt;
+    if (S.autoOrbit) { const a = S.orbitSpeed * Math.PI / 180 * dt; cam.theta += a; goal.theta += a; }
+  }
+  const ease = 1 - Math.exp(-dt * 11);
+  let moving = false;
+  for (const k in cam) {
+    const d = goal[k] - cam[k];
+    if (Math.abs(d) > 1e-6) { cam[k] += d * ease; moving = true; } else cam[k] = goal[k];
+  }
+
+  const animated = playing && (S.powerAmp > 0 || S.autoOrbit);
+  if (dirty || moving || animated) {
+    dirty = false;
+    applyUniforms(time, cam.theta);
+    drawPreview();
+    if (wasDrawing) tuneQuality(now); else { quality.frames = 0; quality.since = now; }
+    wasDrawing = true;
+  } else wasDrawing = false;
+
+  if (now - hudAt > 200) {
+    hudAt = now;
+    const r = U.uResolution.value;
+    $('hud').textContent = `t = ${time.toFixed(2)} s   ·   ${r.x}x${r.y}   ·   ${wasDrawing ? Math.round(quality.fps || 0) + ' fps' : 'idle'}`;
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * 6. Deterministic PNG sequence exporter
+ * ------------------------------------------------------------------ */
+const ZIP_PART_BYTES = 800e6;       // JSZip builds archives in memory, so long exports are split
+class Cancelled extends Error {}
+let cancelRequested = false, contextLost = false;
+
+const exportNote = (msg, bad) => { $('exNote').textContent = msg; $('exNote').classList.toggle('bad', !!bad); };
+const fmtBytes = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.max(1, Math.round(b / 1e6)) + ' MB';
+const fmtTime = s => { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
+  return h ? `${h} h ${m} min` : m ? `${m} min ${s % 60} s` : `${s} s`; };
+
+function exportSettings() {
+  const [width, height] = $('exRes').value.split('x').map(Number);
+  const duration = +$('exDur').value, fps = +$('exFps').value;
+  return { width, height, duration, fps, aa: +$('exAA').value, method: $('exMethod').value, totalFrames: Math.round(duration * fps) };
+}
+
+function updateExportInfo() {
+  const x = exportSettings(), valid = x.totalFrames >= 1 && x.duration <= 3600;
+  $('exStart').disabled = !valid;
+  if (!valid) { $('exInfo').textContent = 'Enter a duration between 0.1 and 3600 seconds.'; return; }
+  const size = x.totalFrames * x.width * x.height * 1.1;
+  let msg = `${x.totalFrames} frames, very roughly ${fmtBytes(size)}.`;
+  if (x.method === 'zip' && size > ZIP_PART_BYTES) msg += ' The ZIP will arrive in several parts. Direct to folder is safer for an export this large.';
+  if (!S.autoOrbit && !(S.powerAmp > 0 && S.powerSpeed > 0)) msg += ' Nothing is animated, so every frame will be identical. Turn on auto-orbit or raise the power oscillation.';
+  $('exInfo').textContent = msg;
+}
+for (const id of ['exRes', 'exDur', 'exFps', 'exAA', 'exMethod']) $(id).addEventListener('input', updateExportInfo);
+
+// setTimeout keeps the page responsive. Browsers slow timers in hidden tabs, so use a message there.
+const channel = new MessageChannel();
+const yieldToBrowser = () => new Promise(done => {
+  if (document.hidden) { channel.port1.onmessage = () => done(); channel.port2.postMessage(0); }
+  else setTimeout(done, 0);
+});
+const checkpoint = () => {
+  if (cancelRequested) throw new Cancelled();
+  if (contextLost || gl.isContextLost()) throw new Error('The graphics driver reset during the export. Try a lower resolution or less anti-aliasing.');
+};
+
+/** Draw one frame in horizontal strips, so no single GPU job is long enough to trip the driver watchdog. */
+function drawExportFrame({ width, height, aa }) {
+  const strips = clamp(Math.ceil(width * height * aa * aa / 500000), 1, height);
+  renderer.setScissorTest(true);
+  for (let i = 0; i < strips; i++) {
+    const y0 = Math.floor(i * height / strips), y1 = Math.floor((i + 1) * height / strips);
+    renderer.setScissor(0, y0, width, y1 - y0);
+    renderer.render(scene, quadCamera);
+    gl.flush();
+  }
+  renderer.setScissorTest(false);
+}
+
+const toBlobPNG = () => new Promise((ok, no) => canvas.toBlob(b => b ? ok(b) : no(new Error('The browser could not encode a frame as PNG.')), 'image/png'));
+
+// canvas.toBlob waits for idle time, which takes about two seconds per frame in a hidden tab.
+// A worker encodes at full speed and keeps the page responsive. toBlob stays as the fallback.
+let encoder;
+function getEncoder() {
+  if (encoder !== undefined) return encoder;
+  try {
+    const src = `let c, x;
+      onmessage = async ({ data: bmp }) => {
+        try {
+          if (!c || c.width !== bmp.width || c.height !== bmp.height) {
+            c = new OffscreenCanvas(bmp.width, bmp.height);
+            x = c.getContext('2d', { alpha: false, willReadFrequently: true });
+          }
+          x.drawImage(bmp, 0, 0); bmp.close();
+          postMessage({ blob: await c.convertToBlob({ type: 'image/png' }) });
+        } catch (e) { postMessage({ error: String(e) }); }
+      };`;
+    encoder = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+  } catch { encoder = null; }
+  return encoder;
+}
+async function canvasPNG() {
+  const worker = getEncoder();
+  if (worker) {
+    try {
+      const bmp = await createImageBitmap(canvas);
+      return await new Promise((ok, no) => {
+        worker.onmessage = ({ data }) => data.blob ? ok(data.blob) : no(new Error(data.error));
+        worker.onerror = e => { e.preventDefault(); no(new Error('worker failed')); };
+        worker.postMessage(bmp, [bmp]);
+      });
+    } catch (e) { console.warn('PNG worker unavailable, using toBlob.', e); worker.terminate(); encoder = null; }
+  }
+  return toBlobPNG();
+}
+function download(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 120000);
+}
+
+function zipSink(base, status) {
+  let zip = new JSZip(), bytes = 0, part = 0;
+  const flush = async last => {
+    part++;
+    const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE' }, m => {
+      if (!cancelRequested) status(`Building ZIP${part > 1 || !last ? ' part ' + part : ''}`, `${Math.round(m.percent)}%`);
+    });
+    checkpoint();
+    download(blob, base + (last && part === 1 ? '' : `_part${part}`) + '.zip');
+    zip = new JSZip(); bytes = 0;
+  };
+  return {
+    async write(name, blob, isLast) {
+      zip.file(name, await blob.arrayBuffer(), { binary: true });
+      bytes += blob.size;
+      if (bytes > ZIP_PART_BYTES && !isLast) await flush(false);
+    },
+    async close() { await flush(true); return part > 1 ? `Downloaded ${part} ZIP parts, named ${base}_part1.zip and up.` : `Downloaded ${base}.zip.`; },
+    cancelled: () => part ? `The ${part} ZIP part${part > 1 ? 's' : ''} already downloaded can be kept.` : 'No ZIP was saved.',
+  };
+}
+
+async function folderSink(root, base) {
+  const dir = await root.getDirectoryHandle(base, { create: true });   // a new subfolder, so nothing gets overwritten
+  let count = 0;
+  return {
+    async write(name, blob) {
+      const file = await dir.getFileHandle(name, { create: true });
+      const out = await file.createWritable();
+      try { await out.write(blob); await out.close(); } catch (e) { try { await out.abort(); } catch {} throw e; }
+      count++;
+    },
+    async close() { return `Saved ${count} PNG files in ${root.name}/${base}.`; },
+    cancelled: () => count ? `${count} finished frames are in ${root.name}/${base}.` : 'No frames were saved.',
+  };
+}
+
+async function runExport() {
+  if (exporting) return;
+  const x = exportSettings();
+  if (!(x.totalFrames >= 1)) return;
+  if (x.method === 'zip' && !window.JSZip) return exportNote('JSZip did not load, so ZIP export is unavailable. Check your connection and reload, or save direct to a folder.', true);
+  if (x.method === 'folder' && !window.showDirectoryPicker) return exportNote('This browser cannot write to a folder. Use Chrome or Edge, or choose Download ZIP.', true);
+
+  let root = null;
+  if (x.method === 'folder') {
+    try { root = await window.showDirectoryPicker({ id: 'mandelbulb', mode: 'readwrite' }); }
+    catch (e) { return exportNote(e.name === 'AbortError' ? 'No folder was chosen, so nothing was exported.' : `The folder could not be opened: ${e.message}`, e.name !== 'AbortError'); }
+    if (exporting) return;
+  }
+
+  // Lock the UI and freeze the state every frame is computed from.
+  exporting = true; cancelRequested = false;
+  if (tween) stepTween(Infinity);
+  Object.assign(cam, goal);
+  const startTime = time, startTheta = cam.theta;
+  const orbitRate = S.autoOrbit ? S.orbitSpeed * Math.PI / 180 : 0;
+  pointers.clear(); canvas.classList.remove('dragging');
+  document.activeElement?.blur?.();
+  $('panel').inert = true; $('panel').hidden = true; $('hud').hidden = true;
+  $('progress').hidden = false; $('cancel').disabled = false; $('cancel').textContent = 'Cancel export';
+  exportNote('');
+
+  const status = (left, right) => { $('pgFrame').textContent = left; $('pgEta').textContent = right; };
+  $('pgBar').value = 0;
+  status(`Frame 0 / ${x.totalFrames}`, 'Estimating time');
+
+  const pad = Math.max(4, String(x.totalFrames).length);
+  const stamp = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-');
+  const base = `mandelbulb_${x.width}x${x.height}_${x.fps}fps_${stamp}`;
+  let sink = null, wakeLock = null, message = '', bad = false;
+
+  try {
+    try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {}
+    sink = x.method === 'zip' ? zipSink(base, status) : await folderSink(root, base);
+
+    canvas.classList.add('exporting');
+    renderer.setPixelRatio(1);
+    renderer.setSize(x.width, x.height, false);
+    if (gl.drawingBufferWidth !== x.width || gl.drawingBufferHeight !== x.height) throw new Error(`This graphics card could not allocate a ${x.width}x${x.height} canvas.`);
+    U.uResolution.value.set(x.width, x.height);
+    U.uMaxSteps.value = EXPORT.steps; U.uHitThreshold.value = EXPORT.eps; U.uAA.value = x.aa;
+
+    const began = performance.now();
+    for (let i = 0; i < x.totalFrames; i++) {
+      checkpoint();
+      const offset = i / x.fps;                               // the only clock used here
+      applyUniforms(startTime + offset, startTheta + orbitRate * offset);
+      drawExportFrame(x);
+      const blob = await canvasPNG();
+      checkpoint();                                           // never save a frame from a lost context
+      await sink.write(`frame_${String(i + 1).padStart(pad, '0')}.png`, blob, i === x.totalFrames - 1);
+      const done = i + 1, perFrame = (performance.now() - began) / 1000 / done;
+      $('pgBar').value = done / x.totalFrames;
+      status(`Frame ${done} / ${x.totalFrames}`, done < x.totalFrames ? `About ${fmtTime(perFrame * (x.totalFrames - done))} left` : 'Finishing');
+      await yieldToBrowser();
+    }
+    checkpoint();
+    message = await sink.close();
+    message += ` ${x.totalFrames} frames in ${fmtTime((performance.now() - began) / 1000)}.`;
+  } catch (e) {
+    if (e instanceof Cancelled) message = 'Export cancelled. ' + (sink ? sink.cancelled() : '');
+    else { console.error(e); bad = true; message = `Export stopped: ${e.message}`; }
+  } finally {
+    try { await wakeLock?.release(); } catch {}
+    renderer.setScissorTest(false);
+    U.uMaxSteps.value = PREVIEW.steps; U.uHitThreshold.value = PREVIEW.eps; U.uAA.value = 1;
+    canvas.classList.remove('exporting');
+    $('progress').hidden = true; $('panel').hidden = false; $('panel').inert = false; $('hud').hidden = false;
+    exporting = false;
+    quality.since = performance.now(); quality.frames = 0;
+    resizePreview();                                          // back to the live viewport size
+    exportNote(message, bad);
+    $('exNote').scrollIntoView({ block: 'nearest' });
+  }
+}
+$('exStart').onclick = runExport;
+$('cancel').onclick = () => { cancelRequested = true; $('cancel').disabled = true; $('cancel').textContent = 'Cancelling'; };
+addEventListener('beforeunload', e => { if (exporting) e.preventDefault(); });
+canvas.addEventListener('webglcontextlost', () => { contextLost = true; });
+canvas.addEventListener('webglcontextrestored', () => { contextLost = false; resizePreview(); });
+
+/* ------------------------------------------------------------------ */
+$('preset').value = DEFAULT;
+if (innerWidth < 620) setCollapsed(true);
+syncUI();
+resizePreview();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
